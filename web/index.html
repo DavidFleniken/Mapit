@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+
+<html>
+<head>
+    <meta charset="UTF-8">
+
+    <title>Mapit</title>
+
+    <link rel="stylesheet" href="style.css">
+
+    <link
+        rel="stylesheet"
+        href="https://unpkg.com/leaflet/dist/leaflet.css"
+    >
+</head>
+
+<body>
+
+    <h1>Mapit</h1>
+
+    <form id="upload-form">
+        <input
+            type="file"
+            id="photo-input"
+            name="photos"
+            accept="image/*"
+            multiple
+        >
+    
+        <button type="submit">Upload Photos</button>
+    </form>
+
+    <button id="route-filter-button">
+        Select Route
+    </button>
+    
+    <input
+    id="route-distance"
+    type="number"
+    min="0"
+    step="0.1"
+    value="5"
+    >
+
+    <button id="route-filter-submit">
+        Submit Route
+    </button>
+
+    <span>km</span>
+
+    <div id="map"></div>
+
+    <script
+        src="https://unpkg.com/leaflet/dist/leaflet.js">
+    </script>
+
+    <script src="script.js"></script>
+
+</body>
+</html>
