@@ -1,6 +1,9 @@
-// Store every loaded photo in one place so the map can always be rebuilt
+
+//#region Init
+
 let photoData = [];
 let routePoints = [];
+let journeys = []; // an array of arrays that represent a journey by storing photos
 
 let inRoute = false;
 
@@ -29,59 +32,158 @@ L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     attribution: "&copy; OpenStreetMap contributors"
 }).addTo(map);
 
-function latLngToXY(lat, lng, refLatRads){
-    return [111.32 * Math.cos(refLatRads) * lng, 111.32 * lat];
+//#endregion
+
+//#region Distance Geometry  
+
+const EARTH_RADIUS = 6371; // km
+
+// Convert latitude/longitude into a unit 3D vector on a spherical Earth
+function latLngToXYZ(lat, lng) {
+    const latRad = lat * Math.PI / 180;
+    const lngRad = lng * Math.PI / 180;
+
+    return [
+        Math.cos(latRad) * Math.cos(lngRad),
+        Math.cos(latRad) * Math.sin(lngRad),
+        Math.sin(latRad)
+    ];
 }
 
-// all vector math helpers assumes valid 2d vectors
-function vecAdd(v1, v2){
-    return [v1[0] + v2[0], v1[1] + v2[1]]; 
+
+// Vector helpers
+function vecAdd(v1, v2) {
+    return [
+        v1[0] + v2[0],
+        v1[1] + v2[1],
+        v1[2] + v2[2]
+    ];
 }
 
-function vecSub(v1, v2){
-    return [v1[0] - v2[0], v1[1] - v2[1]]; 
+function vecSub(v1, v2) {
+    return [
+        v1[0] - v2[0],
+        v1[1] - v2[1],
+        v1[2] - v2[2]
+    ];
 }
 
 function vecScale(scalar, v) {
-    return [v[0] * scalar, v[1] * scalar];
+    return [
+        v[0] * scalar,
+        v[1] * scalar,
+        v[2] * scalar
+    ];
 }
 
 function dot(a, b) {
-    return a[0] * b[0] + a[1] * b[1];
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-function distanceToSegment(photo, start, end){
-    
-    const referenceLat = photo.latitude;
-    const refLatRads = referenceLat * Math.PI / 180;
-
-    const photoXY = latLngToXY(photo.latitude, photo.longitude, refLatRads);
-    const startXY = latLngToXY(start.lat, start.lng, refLatRads);
-    const endXY = latLngToXY(end.lat, end.lng, refLatRads);
-
-    const AB = vecSub(endXY, startXY);
-    let shortestLine;
-    if (dot(AB, AB) === 0){
-        // end and start are same place
-        shortestLine = vecSub(startXY, photoXY);
-    }
-    else{
-        const AP = vecSub(photoXY, startXY);
-        let t = dot(AP, AB) / dot(AB, AB);
-        t = Math.max(0, Math.min(1, t));
-        shortestLine = vecSub(vecAdd(startXY, vecScale(t, AB)), photoXY);
-    }
-
-    return Math.hypot(...shortestLine);
+function cross(a, b) {
+    return [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0]
+    ];
 }
 
-function distanceToRoute(photo, routePoints){
+function magnitude(v) {
+    return Math.sqrt(dot(v, v));
+}
+
+function normalize(v) {
+    const mag = magnitude(v);
+
+    return vecScale(1 / mag, v);
+}
+
+
+// Angle between two points on the unit sphere
+function angleBetween(a, b) {
+    const cosine = Math.max(-1, Math.min(1, dot(a, b)));
+
+    return Math.acos(cosine);
+}
+
+
+// Great-circle distance between two points, in km
+function sphericalDistance(a, b) {
+    return EARTH_RADIUS * angleBetween(a, b);
+}
+
+
+// Calculate Distance
+
+function distanceToSegment(photo, start, end) {
+
+    const P = latLngToXYZ(photo.latitude, photo.longitude);
+    const A = latLngToXYZ(start.lat, start.lng);
+    const B = latLngToXYZ(end.lat, end.lng);
+
+    // Handle start and end being the same point
+    if (angleBetween(A, B) < 1e-12) {
+        return sphericalDistance(P, A);
+    }
+
+    // Normal vector to the plane containing the great circle AB
+    const N = normalize(cross(A, B));
+
+    // Project P onto the great-circle plane
+    const projection = vecSub(
+        P,
+        vecScale(dot(P, N), N)
+    );
+
+    // Extremely rare case where P is perpendicular to the
+    // entire great-circle plane
+    if (magnitude(projection) < 1e-12) {
+        return Math.min(
+            sphericalDistance(P, A),
+            sphericalDistance(P, B)
+        );
+    }
+
+    // There are two opposite points where P projects onto
+    // the great circle.
+    let Q = normalize(projection);
+
+    // Choose the one closest to P
+    if (dot(P, Q) < 0) {
+        Q = vecScale(-1, Q);
+    }
+
+    // Check whether Q actually lies on the finite A-B arc
+    const AB = angleBetween(A, B);
+    const AQ = angleBetween(A, Q);
+    const QB = angleBetween(Q, B);
+
+    const tolerance = 1e-10;
+
+    if (Math.abs((AQ + QB) - AB) <= tolerance) {
+        return sphericalDistance(P, Q);
+    }
+
+    // Closest point on the great circle isn't on our segment,
+    // so one of the endpoints must be closest.
+    return Math.min(
+        sphericalDistance(P, A),
+        sphericalDistance(P, B)
+    );
+}
+
+
+function distanceToRoute(photo, routePoints) {
     let minDistance = Infinity;
 
-    if (routePoints.length == 1){
-        return distanceToSegment(photo, routePoints[0], routePoints[0]);
-    }
+    if (routePoints.length === 1) {
+        const point = routePoints[0];
 
+        return sphericalDistance(
+            latLngToXYZ(photo.latitude, photo.longitude),
+            latLngToXYZ(point.lat, point.lng)
+        );
+    }
 
     for (let i = 0; i < routePoints.length - 1; i++) {
         const distance = distanceToSegment(
@@ -93,34 +195,27 @@ function distanceToRoute(photo, routePoints){
         minDistance = Math.min(minDistance, distance);
     }
 
-return minDistance;
+    return minDistance;
 }
 
-function selectPhotosNearRoute(photos, routePoints){
+
+function selectPhotosNearRoute(photos, routePoints) {
     const maxDist = routeDistanceInput.valueAsNumber;
+
     return photos.filter(photo =>
         distanceToRoute(photo, routePoints) <= maxDist
     );
 }
 
-// return a subset of photos that match specific filter
-// ie: location, time frame, secifically selected photos, etc
-async function selectPhoto(filterBy){
-    switch (filterBy){
-        case "route":
-            return selectByRoute();
-        default:
-            console.error("Invalid filter option");
-            break;
+//#endregion
 
-    }
-}
+//#region Route Functions
 
 function routeClickEvent(event) {
-    tempLayer.clearLayers();
+    //tempLayer.clearLayers();
     routePoints.push(event.latlng);
-    L.marker(event.latlng).addTo(tempLayer);
-    L.polyline(routePoints).addTo(tempLayer);
+    L.circleMarker(event.latlng, {color: "red", fillColor: "red", fillOpacity: 1, radius: 8}).addTo(tempLayer);
+    L.polyline(routePoints, {color: "red"}).addTo(tempLayer);
 }
 
 async function selectByRoute(){
@@ -147,6 +242,9 @@ function waitForRouteEnd(){
         );
     })
 }
+//#endregion
+
+//#region Journey Functions
 
 // takes in an array of photo data
 // returns an array where each element is an array of photos representing a journey
@@ -198,6 +296,7 @@ function createJourney(photos){
     const sortedPhotos = sortPhotos(photos);
 
     const journeyArr = seperateJourneys(sortedPhotos);
+    journeys.push(journeyArr);
     for(const journey of journeyArr){
         const line = L.polyline(
             journey.map(photo =>
@@ -209,6 +308,28 @@ function createJourney(photos){
     }
 
     
+}
+
+// Return a journey (represented as an array of photo data) that contains the parameter photo
+function findJourney(photo){
+    return journeys.find(journey => journey.includes(photo));
+}
+
+//#endregion
+
+//#region General Utility Functions
+
+// return a subset of photos that match specific filter
+// ie: location, time frame, secifically selected photos, etc
+async function selectPhoto(filterBy){
+    switch (filterBy){
+        case "route":
+            return selectByRoute();
+        default:
+            console.error("Invalid filter option");
+            break;
+
+    }
 }
 
 // Return photos in chronological order, with missing timestamps at the end
@@ -279,6 +400,9 @@ function renderPhotoMarkers(photos) {
     }
 }
 
+//#endregion
+
+//#region Photo Loading
 
 // Load photos that were saved during earlier sessions
 async function loadSavedPhotos() {
@@ -319,7 +443,9 @@ async function uploadPhotos(files) {
     renderPhotoMarkers(photoData);
 }
 
+//#endregion
 
+//#region Event Listeners
 const uploadForm = document.getElementById("upload-form");
 const photoInput = document.getElementById("photo-input");
 
@@ -345,6 +471,7 @@ routeFilterButton.addEventListener("click", async function () {
     inRoute = true;
     // Enable route selection
     const routePhotoData = await(selectPhoto("route"));
+    journeyLayer.clearLayers();
     renderPhotoMarkers(routePhotoData);
 })
 
@@ -360,5 +487,6 @@ async function initializeMap() {
         console.error(error);
     }
 }
+//#endregion
 
 initializeMap();
